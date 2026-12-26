@@ -167,6 +167,10 @@ def solve_one(universe_size, masks):
             # Branch on the lowest-degree uncovered element (the lowest
             # set bit after renumbering).
             branch = options_of[(unc & -unc).bit_length() - 1]
+            if k == 1:
+                # One subset must cover everything left, and it must
+                # cover the branch element, so only branch options count.
+                return any(m & unc == unc for m in branch)
             # Non-dominated gains, largest first.
             gains = []
             for m in branch:
