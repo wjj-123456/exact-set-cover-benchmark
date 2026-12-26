@@ -1,86 +1,239 @@
-import os,sys
-sys.setrecursionlimit(10000)
+import os
+import sys
 
-def solve(data):
-    nums=list(map(int,data.split())); n=len(nums); pos=0; out=[]
-    if not n: return b''
-    T=nums[0]; pos=1
-    for _ in range(T):
-        U=nums[pos]; M=nums[pos+1]; pos+=2; masks=[]
-        for i in range(M):
-            k=nums[pos]; pos+=1; m=0
-            for j in range(k): m|=1<<nums[pos]; pos+=1
-            if m: masks.append(m)
-        full=(1<<U)-1; union=0
-        for m in masks: union|=m
-        if union!=full:
-            out.append('-1'); continue
-        masks=list(dict.fromkeys(masks))
-        masks.sort(key=lambda m:-m.bit_count())
-        kept=[]
-        for m in masks:
-            if not any(m&k==m for k in kept): kept.append(m)
-        masks=kept
-        cover=[[] for _ in range(U)]
-        for idx,m in enumerate(masks):
-            mm=m
-            while mm:
-                b=mm&-mm; cover[b.bit_length()-1].append(idx); mm^=b
-        # greedy upper bound
-        rem=full; best=0
-        while rem:
-            m=max(masks,key=lambda x:(x&rem).bit_count()); rem&=~m; best+=1
-        maxcov=masks[0].bit_count()
-        # iterative deepening DFS (decision: cover within limit)
-        # lower bounds: ceil(bits/maxcov), packing of elements no two share a subset
-        def packing_lb(rem):
-            cnt=0; blocked=0; mm=rem
-            while mm:
-                b=mm&-mm; mm^=b
-                if blocked&b: continue
-                cnt+=1
-                e=b.bit_length()-1
-                for i in cover[e]: blocked|=masks[i]
-            return cnt
-        seen={}
-        def can(rem,limit):
-            if not rem: return True
-            if limit<=0: return False
-            bits=rem.bit_count()
-            if (bits+maxcov-1)//maxcov>limit: return False
-            if packing_lb(rem)>limit: return False
-            prev=seen.get(rem)
-            if prev is not None and prev>=limit: return False
-            seen[rem]=limit
-            # branch on uncovered element with fewest options
-            cand=None; mm=rem
-            while mm:
-                b=mm&-mm; e=b.bit_length()-1; mm^=b
-                opts=[i for i in cover[e]]
-                if cand is None or len(opts)<len(cand):
-                    cand=opts
-                    if len(opts)<=2: break
-            cand.sort(key=lambda i:-(masks[i]&rem).bit_count())
-            for i in cand:
-                if can(rem & ~masks[i],limit-1): return True
+
+def solve_one(universe_size, masks):
+    full = (1 << universe_size) - 1
+    masks = list({m for m in masks if m})
+    union = 0
+    for m in masks:
+        union |= m
+    if union != full:
+        return -1
+    if full in masks:
+        return 1
+
+    def prune_dominated(ms):
+        ms.sort(key=lambda m: -m.bit_count())
+        kept = []
+        for m in ms:
+            for big in kept:
+                if m & ~big == 0:
+                    break
+            else:
+                kept.append(m)
+        return kept
+
+    masks = prune_dominated(masks)
+    offset = 0
+    uncovered = full
+
+    # Take essential subsets (sole cover of some uncovered element).
+    while True:
+        counts = [0] * universe_size
+        owner = [-1] * universe_size
+        for idx, m in enumerate(masks):
+            rest = m & uncovered
+            while rest:
+                low = rest & -rest
+                e = low.bit_length() - 1
+                counts[e] += 1
+                owner[e] = idx
+                rest ^= low
+        essential = -1
+        rest = uncovered
+        while rest:
+            low = rest & -rest
+            e = low.bit_length() - 1
+            if counts[e] == 1:
+                essential = owner[e]
+                break
+            rest ^= low
+        if essential < 0:
+            break
+        offset += 1
+        uncovered &= ~masks[essential]
+        if not uncovered:
+            return offset
+        masks = prune_dominated(
+            list({m & uncovered for i, m in enumerate(masks)
+                  if i != essential and m & uncovered}))
+
+    # Renumber the still-uncovered elements by increasing degree, so the
+    # lowest set bit is always a hardest-to-cover element.
+    elements = []
+    rest = uncovered
+    while rest:
+        low = rest & -rest
+        elements.append(low.bit_length() - 1)
+        rest ^= low
+    degree = {e: 0 for e in elements}
+    for m in masks:
+        rest = m
+        while rest:
+            low = rest & -rest
+            degree[low.bit_length() - 1] += 1
+            rest ^= low
+    elements.sort(key=lambda e: degree[e])
+    remap = {e: i for i, e in enumerate(elements)}
+    n = len(elements)
+    new_masks = []
+    for m in masks:
+        nm = 0
+        rest = m
+        while rest:
+            low = rest & -rest
+            nm |= 1 << remap[low.bit_length() - 1]
+            rest ^= low
+        new_masks.append(nm)
+    masks = prune_dominated(list(set(new_masks)))
+    full = (1 << n) - 1
+
+    elem_options = [[] for _ in range(n)]
+    conflict = [0] * n
+    for m in masks:
+        rest = m
+        while rest:
+            low = rest & -rest
+            e = low.bit_length() - 1
+            elem_options[e].append(m)
+            conflict[e] |= m
+            rest ^= low
+    for options in elem_options:
+        options.sort(key=lambda m: -m.bit_count())
+
+    # Size bound by number of uncovered elements: the t largest subsets
+    # together hold prefix[t] elements.
+    sizes = sorted((m.bit_count() for m in masks), reverse=True)
+    prefix = [0]
+    for s in sizes:
+        prefix.append(prefix[-1] + s)
+    bound_by_bits = [0] * (n + 1)
+    t = 0
+    for bits in range(n + 1):
+        while prefix[t] < bits:
+            t += 1
+        bound_by_bits[bits] = t
+
+    def packing_bound(unc, limit):
+        bound = 0
+        while unc:
+            e = (unc & -unc).bit_length() - 1
+            bound += 1
+            if bound > limit:
+                return bound
+            unc &= ~conflict[e]
+        return bound
+
+    # Greedy upper bound.
+    unc = full
+    greedy = 0
+    while unc:
+        best = max(masks, key=lambda m: (m & unc).bit_count())
+        unc &= ~best
+        greedy += 1
+
+    lower = bound_by_bits[n]
+    packed = packing_bound(full, greedy)
+    if packed > lower:
+        lower = packed
+    if lower >= greedy:
+        return offset + greedy
+
+    failed = {}
+    options_of = elem_options
+    conflict_of = conflict
+    bound_of = bound_by_bits
+
+    def can_cover(unc, k):
+        while True:
+            if not unc:
+                return True
+            if k <= 0:
+                return False
+            if bound_of[unc.bit_count()] > k:
+                return False
+            # Packing bound with early stop.
+            rest = unc
+            bound = 0
+            while rest:
+                e = (rest & -rest).bit_length() - 1
+                bound += 1
+                if bound > k:
+                    return False
+                rest &= ~conflict_of[e]
+            if failed.get(unc, -1) >= k:
+                return False
+            # Branch on the lowest-degree uncovered element (the lowest
+            # set bit after renumbering).
+            branch = options_of[(unc & -unc).bit_length() - 1]
+            # Non-dominated gains, largest first.
+            gains = []
+            for m in branch:
+                g = m & unc
+                for other in gains:
+                    if g & ~other == 0:
+                        break
+                else:
+                    gains = [o for o in gains if o & ~g != 0]
+                    gains.append(g)
+            if len(gains) == 1:
+                unc &= ~gains[0]
+                k -= 1
+                continue
+            for g in gains:
+                if can_cover(unc & ~g, k - 1):
+                    return True
+            if failed.get(unc, -1) < k:
+                failed[unc] = k
             return False
-        lb=max((U+maxcov-1)//maxcov,packing_lb(full))
-        ans=best
-        for limit in range(lb,best):
-            seen.clear()
-            if can(full,limit): ans=limit; break
-        out.append(str(ans))
-    return ('\n'.join(out)+'\n').encode()
+
+    for k in range(lower, greedy):
+        if can_cover(full, k):
+            return offset + k
+    return offset + greedy
+
+
+def solve_text(text):
+    nums = list(map(int, text.split()))
+    if not nums:
+        return ""
+    pos = 1
+    answers = []
+    for _ in range(nums[0]):
+        u = nums[pos]
+        m = nums[pos + 1]
+        pos += 2
+        masks = []
+        for _ in range(m):
+            k = nums[pos]
+            pos += 1
+            mask = 0
+            for _ in range(k):
+                mask |= 1 << nums[pos]
+                pos += 1
+            masks.append(mask)
+        answers.append(str(solve_one(u, masks)))
+    return "\n".join(answers) + "\n"
+
 
 def main():
-    indir=os.environ.get('MAKEFUN_INPUT_DIR','/input'); outdir=os.environ.get('MAKEFUN_OUTPUT_DIR','/output')
-    try: names=[x for x in os.listdir(indir) if x.endswith('.in')]
-    except OSError: names=[]
+    input_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    names = []
+    if os.path.isdir(input_dir):
+        names = sorted(n for n in os.listdir(input_dir) if n.endswith(".in"))
     if names:
-        os.makedirs(outdir,exist_ok=True)
+        os.makedirs(output_dir, exist_ok=True)
         for name in names:
-            with open(os.path.join(indir,name),'rb') as f: data=f.read()
-            with open(os.path.join(outdir,name[:-3]+'.out'),'wb') as f: f.write(solve(data))
+            with open(os.path.join(input_dir, name), encoding="utf-8") as fh:
+                result = solve_text(fh.read())
+            with open(os.path.join(output_dir, name[:-3] + ".out"),
+                      "w", encoding="utf-8") as fh:
+                fh.write(result)
     else:
-        sys.stdout.buffer.write(solve(sys.stdin.buffer.read()))
-main()
+        sys.stdout.write(solve_text(sys.stdin.read()))
+
+
+if __name__ == "__main__":
+    main()
